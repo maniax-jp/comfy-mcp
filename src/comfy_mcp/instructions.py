@@ -100,16 +100,15 @@ flows:
   for that) and re-read `system_stats` to confirm, allowing for the same
   worker-iteration lag. `free_memory` cannot touch VRAM held by ANOTHER
   process — a local LLM runtime (Ollama/LM Studio/llama.cpp) has to be
-  unloaded by whoever owns it, not this server. `system_stats` and
-  `free_memory` describe/act on whichever ComfyUI comfy-cli itself targets
-  and are NOT redirected by `COMFYUI_URL`/`COMFYUI_HOST` — so with a remote
-  configured they report/free the LOCAL install while `run_workflow`,
-  `generate_image` and `run_template` submit to the remote one; do not
-  sequence them against a remote run. `download_model` is local-only for
-  the same reason but does NOT quietly go local: with a remote configured
-  it FAILS outright, since a model written to this machine is invisible to
-  the remote that has to load it — install it on the remote host itself,
-  or, only if this machine's models dir IS the remote's (shared NFS/tailnet
+  unloaded by whoever owns it, not this server. With a remote
+  configured (`COMFYUI_URL`/`COMFYUI_HOST`), `system_stats` and
+  `free_memory` report on and free the REMOTE — the same ComfyUI
+  `run_workflow`, `generate_image` and `run_template` submit to — and so do
+  the catalog tools (`nodes`, `search_models`, `validate_workflow`, the
+  template `local_check` / runnability verdicts, the slot tools).
+  `download_model` and `install_node` write only to this machine, so with
+  a remote configured they FAIL outright — install on the remote host
+  itself, or, only if this machine's workspace IS the remote's (shared
   mount), set `COMFY_MCP_REMOTE_SHARED_MODELS=1`.
 - Before running a workflow whose nodes call partner APIs (Seedream / Veo /
   Kling / Gemini / …), call `auth_status`. Treat credentials as GOOD when
@@ -190,7 +189,8 @@ through these steps IN ORDER — a later step never overrides an earlier one:
 - STEP 1, is the work even local? `hardware` describes THIS machine, where
   most tools execute. A `comfy_target` block carrying a `host` diverts every
   job-SUBMITTING tool — `run_workflow`, `generate_image`, `run_template` —
-  plus the `job` tool (`fetch_outputs` still works against a remote
+  the catalog/validation tools and `system_stats`/`free_memory`, plus the
+  `job` tool (`fetch_outputs` still works against a remote
   job; see its docstring), so the thresholds below govern generation only
   while the target is THIS machine. Count the target as another machine only
   when its `host` is neither a loopback address (`127.0.0.0/8`, `localhost`,

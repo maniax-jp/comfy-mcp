@@ -1530,6 +1530,9 @@ def _run_comfy_raw(
     # context returned below, so a remote failure reports the real invocation.
     if local_url is None:
         args = target._with_target(args)
+        # `system-stats` / `free` take no --host; they follow the configured
+        # target through comfy-cli's own COMFY_LOCAL_URL instead.
+        local_url = target._env_target_url(args)
     # Global flags (--json, --where) MUST precede the subcommand in comfy-cli;
     # a trailing --json errors with "No such option". (Verified against comfy-cli.)
     cmd = [COMFY_BIN, "--json", "--where", "local", *args]
@@ -3628,12 +3631,14 @@ def server_info() -> dict[str, Any]:
                 "port": port,
                 "source": source,
                 "note": (
-                    "the submit/poll tools target this remote ComfyUI via "
-                    "--host/--port — run_workflow, generate_image, run_template, "
-                    "the jobs/queue tools, upload_file and search_models (the "
-                    "remote's model catalog); the lifecycle tools and the other "
-                    "discovery and catalog tools forward no host and describe "
-                    "THIS machine, "
+                    "every tool that reads or drives a ComfyUI targets this "
+                    "remote — run_workflow, generate_image, run_template, the "
+                    "jobs/queue tools, upload_file, the catalog tools (nodes, "
+                    "search_models, validate_workflow, template checks, slot "
+                    "editing) via --host/--port, and system_stats / free_memory "
+                    "via COMFY_LOCAL_URL; download_model and install_node refuse "
+                    "(they can only write to THIS machine), the lifecycle tools "
+                    "(launch/stop/restart/update/get_logs) manage THIS machine, "
                     "and so do the env fields above, which are the LOCAL "
                     "comfy-cli install. (fetch_outputs forwards no host either "
                     "but still collects a remote job's files, from the local "
@@ -10454,6 +10459,7 @@ async def install_node(
           raised — a 0 exit does not mean every pack landed.
     """
     guarded = argv._guard_node_names(names)
+    target._reject_remote_node_install()
     names_display = ", ".join(guarded)
     # Everything before the prompt answers one question: could this install
     # proceed at all? A user should not be asked to approve something that is then
@@ -11381,7 +11387,7 @@ def _unchecked(summary: str, reason: str) -> dict:
 
 
 def _local_template_check(workflow_path: str) -> dict:
-    """Cross-check a fetched template against the LOCAL install's ``object_info``.
+    """Cross-check a fetched template against the target ComfyUI's ``object_info``.
 
     The gallery is served fresh from ``Comfy-Org/workflow_templates`` while the
     user's ComfyUI is whatever they installed, so a template can legitimately

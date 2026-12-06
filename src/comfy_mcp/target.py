@@ -153,8 +153,91 @@ _REMOTE_SHARED_MODELS_TRUE = frozenset({"1", "true", "yes", "on"})
 # Forwarding is a no-op for the local default regardless, so unconfigured
 # behavior is unchanged for every tool.
 _TARGET_AWARE_SUBCOMMANDS = frozenset(
-    {"run", "run-template", "jobs", "upload", "models"}
+    {"run", "run-template", "jobs", "upload", "models", "validate"}
 )
+
+# Verb GROUPS where only some subcommands take ``--host`` / ``--port``: the
+# live-``/object_info`` readers. Forwarding the configured target to them makes
+# node discovery, validation and slot editing read the SAME ComfyUI the run
+# tools submit to, instead of this machine's (possibly absent) install. comfy-cli
+# treats an explicit ``--host`` as authorization for a non-loopback catalog
+# fetch (Comfy-Org/comfy-cli#743); an older comfy-cli refuses it with
+# ``cql_no_graph``, the same failure a missing local server gives today.
+# ``nodes refresh`` and the file-only ``workflow`` verbs take no host.
+_TARGET_AWARE_SUBVERBS: dict[str, frozenset[str]] = {
+    "nodes": frozenset(
+        {
+            "ls",
+            "show",
+            "search",
+            "upstream",
+            "downstream",
+            "path",
+            "types",
+            "categories",
+            "widget-catalog",
+        }
+    ),
+    "workflow": frozenset(
+        {
+            "slots",
+            "set-slot",
+            "vary",
+            "print",
+            "validate",
+            "decompose",
+            "add-node",
+            "connect",
+            "disconnect",
+            "set-widget",
+            "delete-node",
+            "delete-nodes",
+            "apply",
+            "capture",
+            "foreach",
+        }
+    ),
+}
+
+# Verbs with no ``--host`` / ``--port`` that still resolve their server through
+# comfy-cli's ``COMFY_LOCAL_URL``: the target reaches them via the CHILD's env
+# (:func:`_env_target_url`), so ``system_stats`` / ``free_memory`` report on and
+# act on the configured remote rather than on this machine.
+_ENV_TARGET_SUBCOMMANDS = frozenset({"system-stats", "free"})
+_ENV_TARGET_SUBVERBS: dict[str, frozenset[str]] = {
+    "templates": frozenset({"check", "search"}),
+}
+
+
+def _is_target_aware(args: tuple[str, ...]) -> bool:
+    """True when ``--host`` / ``--port`` may be appended to *args*' verb."""
+    if not args:
+        return False
+    if args[0] in _TARGET_AWARE_SUBCOMMANDS:
+        return True
+    subverbs = _TARGET_AWARE_SUBVERBS.get(args[0])
+    return subverbs is not None and len(args) > 1 and args[1] in subverbs
+
+
+def _env_target_url(args: tuple[str, ...]) -> str | None:
+    """``COMFY_LOCAL_URL`` for an env-routed verb with a target configured, else None."""
+    if not args:
+        return None
+    if args[0] not in _ENV_TARGET_SUBCOMMANDS and not (
+        len(args) > 1 and args[1] in _ENV_TARGET_SUBVERBS.get(args[0], ())
+    ):
+        return None
+    try:
+        target = _forward_target()
+    except ComfyCliError:
+        # Fail OPEN on a malformed COMFYUI_URL/HOST/PORT: these two still run
+        # (against this machine) and `_annotate_comfy_target` reports the
+        # breakage in the result, rather than bricking a read-only probe.
+        return None
+    if target is None:
+        return None
+    host, port, _source = target
+    return f"http://{_format_target_endpoint(host, port)}"
 
 
 def _strip_brackets(host: str) -> str:
@@ -583,7 +666,7 @@ def _with_target(args: tuple[str, ...]) -> tuple[str, ...]:
     # download, the stop/logs lifecycle) that never touch the remote — they'd
     # otherwise raise ComfyCliError here despite ignoring the target entirely,
     # breaking the "local behavior unchanged" contract.
-    if not args or args[0] not in _TARGET_AWARE_SUBCOMMANDS:
+    if not _is_target_aware(args):
         return args
     target = _forward_target()
     if target is None:
@@ -602,6 +685,36 @@ def _remote_shared_models_optin() -> bool:
     return (
         os.environ.get(REMOTE_SHARED_MODELS_ENV, "").strip().lower()
         in _REMOTE_SHARED_MODELS_TRUE
+    )
+
+
+def _reject_remote_node_install() -> None:
+    """Refuse ``install_node`` while a REMOTE ComfyUI target is configured.
+
+    ``comfy node install`` takes no ``--host`` / ``--port``: it runs Manager's
+    ``cm-cli`` against the ``custom_nodes`` of the machine running THIS server.
+    With the catalog tools now reading the remote, a "missing node" verdict is
+    about the remote, and installing the pack here would "succeed" without ever
+    reaching it — the same wrong-machine failure :func:`_reject_remote_model_download`
+    refuses. Shares its shared-storage opt-in; fails loudly on a malformed target.
+    """
+    if _remote_shared_models_optin():
+        return
+    resolved = _comfy_target()
+    if resolved is None:
+        return
+    host, port, source = resolved
+    endpoint = _format_target_endpoint(_redact_target_host(host), port)
+    raise ComfyCliError(
+        "install_node is LOCAL-ONLY, but a remote ComfyUI is configured "
+        f"({source} -> {endpoint}). `comfy node install` takes no --host/--port: "
+        "it installs into the custom_nodes of the machine running this MCP "
+        "server, so the remote whose catalog reported the missing node would "
+        "never get it. Install the pack on the remote host itself (its own "
+        "ComfyUI-Manager / comfy-cli), then restart that ComfyUI; or, if this "
+        "machine's workspace IS the remote's (shared storage), set "
+        f"{REMOTE_SHARED_MODELS_ENV}=1; or unset COMFYUI_URL/COMFYUI_HOST to "
+        "work entirely locally."
     )
 
 
@@ -769,45 +882,35 @@ _COMFY_TARGET_NOTE_KEY = "comfy_target_note"
 
 # The default `note` text — the resource verbs `_annotate_comfy_target` was built for.
 _RESOURCE_TARGET_NOTE = (
-    "this payload describes whichever ComfyUI comfy-cli itself "
-    "targets — `comfy system-stats` / `comfy free` take no "
-    "--host/--port — and NOT necessarily the host/port above, which "
-    "is where the run/job tools submit. The two are the same machine "
-    "when that host resolves to THIS box and different machines "
-    "otherwise; this server does not verify which, so compare them "
-    "before gating a run on these numbers, and ask the user when the "
-    "host is one you cannot place (a loopback host can be a tunnel "
-    "to a remote GPU)."
+    "this payload describes the host/port above: `comfy system-stats` / "
+    "`comfy free` take no --host/--port, so this server routes them there "
+    "through comfy-cli's own COMFY_LOCAL_URL — the same ComfyUI the run/job "
+    "tools submit to. A loopback host can still be a tunnel to a remote GPU, "
+    "so ask the user when the host is one you cannot place."
 )
 
-# The same divergence for the template runnability verdicts (`check_template`,
+# The template runnability verdicts (`check_template`,
 # `search_templates(runnable_only=True)`): `comfy templates` takes no
-# --host/--port, so the weights it checks are those of whichever ComfyUI comfy-cli
-# itself resolves (its local default, or a ``COMFY_LOCAL_URL`` that can point off-box).
+# --host/--port, so this server routes `templates check` / `templates search`
+# to the configured target through comfy-cli's own ``COMFY_LOCAL_URL``
+# (:data:`_ENV_TARGET_SUBVERBS`) — the weights checked are the remote's.
 _TEMPLATE_TARGET_NOTE = (
-    "this verdict checks the model list of whichever ComfyUI comfy-cli itself "
-    "resolves — its local default, or COMFY_LOCAL_URL when set (which can name "
-    "another machine) — since `comfy templates` takes no --host/--port; it is "
-    "NOT necessarily the host/port above, which is where run_template / "
-    "run_workflow submit. The two are the same install when both resolve to the "
-    "same ComfyUI (or share a models dir) and different installs otherwise; this "
-    "server does not verify which, so do not tell the user to download, or that "
-    "nothing is missing, until you have settled that, and ask the user when the "
-    "host is one you cannot place."
+    "this verdict checks the model list of the host/port above — the ComfyUI "
+    "run_template / run_workflow submit to — reached through comfy-cli's own "
+    "COMFY_LOCAL_URL since `comfy templates` takes no --host/--port. Ask the "
+    "user when the host is one you cannot place."
 )
 
 
 def _annotate_comfy_target(payload: Any, note: str = _RESOURCE_TARGET_NOTE) -> Any:
-    """Return *payload* tagged with the configured remote, for a LOCAL-only tool.
+    """Return *payload* tagged with the configured remote it was read from.
 
-    ``comfy system-stats`` and ``comfy free`` take no ``--host`` / ``--port``
-    (only ``--where``), so they read and act on whichever ComfyUI comfy-cli
-    itself targets — while ``run_workflow`` submits to the ``COMFYUI_URL`` /
-    ``COMFYUI_HOST`` remote. Both docstrings say so, but an agent that skipped
-    them sees numbers with no provenance and gates a remote run on local VRAM.
-    So the divergence is carried IN the payload: a ``comfy_target_note`` key
-    naming the configured target and stating that this payload need not be
-    about it.
+    ``comfy system-stats`` / ``comfy free`` / ``comfy templates check|search``
+    take no ``--host`` / ``--port``; this server routes them to the
+    ``COMFYUI_URL`` / ``COMFYUI_HOST`` target through comfy-cli's own
+    ``COMFY_LOCAL_URL`` (:func:`_env_target_url`). The ``comfy_target_note``
+    key carries that provenance IN the payload, so numbers are never read
+    without knowing which machine they describe.
 
     A WARNING, deliberately not an error: freeing local VRAM while submitting a
     remote run is a legitimate pattern (the local-LLM coexistence recipe in the

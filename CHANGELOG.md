@@ -9,6 +9,17 @@ project is pre-1.0, minor is the strongest signal available, so read it as
 
 ## Unreleased
 
+- **A configured remote now reaches every tool that reads a ComfyUI.** With
+  `COMFYUI_URL` / `COMFYUI_HOST` set, `nodes`, `validate_workflow`, the template
+  `local_check`, and the `workflow` slot tools get `--host`/`--port` too (they
+  read the remote's `/object_info`, not this machine's), and `system_stats`,
+  `free_memory` and `templates check|search` get the target through the child's
+  `COMFY_LOCAL_URL`. `install_node` now refuses on a remote target the way
+  `download_model` does (shared-storage opt-in `COMFY_MCP_REMOTE_SHARED_MODELS=1`).
+  The catalog fetch needs a comfy-cli that treats an explicit `--host` as
+  authorization for a non-loopback `/object_info` (Comfy-Org/comfy-cli#743);
+  an older one answers `cql_no_graph`, as a missing local server did before.
+
 ### Added
 
 - **Comfy Desktop's port is discovered when nothing is configured.** Comfy

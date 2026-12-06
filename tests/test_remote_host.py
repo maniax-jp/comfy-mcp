@@ -1161,11 +1161,11 @@ def test_server_info_reports_remote_target(monkeypatch, patched_run):
     assert result["comfy_target"]["host"] == "gpu.example"
     assert result["comfy_target"]["port"] == 9001
     assert result["comfy_target"]["source"] == "COMFYUI_URL"
-    # `search_models` forwards the target, so the note must not file it under
-    # the tools that describe THIS machine.
-    assert (
-        "search_models (the remote's model catalog)" in (result["comfy_target"]["note"])
-    )
+    # The catalog tools and system_stats/free_memory follow the target too, so
+    # the note must not file them under the tools that describe THIS machine.
+    note = result["comfy_target"]["note"]
+    assert "the catalog tools (nodes, search_models, validate_workflow" in note
+    assert "system_stats / free_memory via COMFY_LOCAL_URL" in note
     assert result["running"] is False  # local `comfy env` data still preserved
     assert result["compatibility"]["envelope_schema"] == "envelope/1"
 
@@ -1819,7 +1819,7 @@ def test_system_stats_annotates_configured_remote(patched_run, monkeypatch):
     assert note["host"] == "gpu.example"
     assert note["port"] == target.DEFAULT_COMFYUI_PORT
     assert note["source"] == "COMFYUI_HOST"
-    assert "NOT necessarily the host/port above" in note["note"]
+    assert "describes the host/port above" in note["note"]
     # Annotation only — comfy-cli's own payload is passed through untouched.
     assert result["devices"] == _STATS["devices"]
     assert result["system"] == _STATS["system"]
@@ -1828,12 +1828,9 @@ def test_system_stats_annotates_configured_remote(patched_run, monkeypatch):
 def test_target_note_does_not_adjudicate_same_machine(patched_run, monkeypatch):
     """A loopback target is annotated too, and the note asserts no verdict.
 
-    The note REPORTS the divergence rather than resolving it: a configured host
-    may well be this box, and this server cannot tell (no local hostname or
-    interface addresses, and a loopback host can be a tunnel to a remote GPU).
-    Suppressing the key for loopback would trade a false alarm for a silent
-    miss, so it stays — carrying the host/port for the caller to judge, and
-    never claiming the numbers are "the local machine's".
+    The stats are routed to the configured target, but a loopback host can be a
+    tunnel to a remote GPU, so the key stays — carrying the host/port for the
+    caller to judge, and never claiming the numbers are "the local machine's".
     """
     monkeypatch.setenv("COMFYUI_HOST", "127.0.0.1")
     monkeypatch.setenv("COMFYUI_PORT", "8189")
@@ -1842,7 +1839,7 @@ def test_target_note_does_not_adjudicate_same_machine(patched_run, monkeypatch):
     note = server.system_stats()["comfy_target_note"]
 
     assert (note["host"], note["port"]) == ("127.0.0.1", 8189)
-    assert "same machine when that host resolves to THIS box" in note["note"]
+    assert "tunnel to a remote GPU" in note["note"]
 
 
 def test_target_note_masks_credentials_in_the_host(patched_run, monkeypatch):
