@@ -7466,7 +7466,7 @@ def _resource_verb_upgrade_error(
     )
 )
 def system_stats() -> Any:
-    """Read the live local ComfyUI's VRAM per device and system RAM.
+    """Read the live target ComfyUI's VRAM per device and system RAM.
 
     Wraps ``comfy system-stats`` (ComfyUI's own ``GET /system_stats``).
     Forwarded near-verbatim: a ``devices`` list (per-device
@@ -7478,11 +7478,8 @@ def system_stats() -> Any:
     and re-check. Read-only, safe to poll. Requires a running ComfyUI —
     raises ``server_not_running`` otherwise.
 
-    NOT diverted by ``COMFYUI_URL``/``COMFYUI_HOST`` like the run/job tools —
-    describes whichever ComfyUI comfy-cli itself targets. When one is set, a
-    ``comfy_target_note`` names it; settle whether that host is THIS machine
-    (routing rule at the top of this module) before gating a run on these
-    numbers.
+    Follows ``COMFYUI_URL``/``COMFYUI_HOST`` like the run/job tools: with one
+    set it reads THAT ComfyUI, named in a ``comfy_target_note``.
     """
     try:
         data = _run_comfy("system-stats", timeout=60.0)
@@ -7522,8 +7519,8 @@ def free_memory(unload_models: bool = True, free_memory: bool | None = None) -> 
     NOT IMMEDIATE, never destructive: applied when the queue worker next
     iterates — does **not** interrupt a running job, so this cannot stop one
     (``job(action="cancel")`` does). Returns what was REQUESTED, not a measurement —
-    re-check ``system_stats``. NOT diverted by ``COMFYUI_URL``/``COMFYUI_HOST``
-    — same ``comfy_target_note`` behavior as ``system_stats``.
+    re-check ``system_stats``. Follows ``COMFYUI_URL``/``COMFYUI_HOST`` like
+    ``system_stats``, with the same ``comfy_target_note``.
     """
     if free_memory is None:
         # Mirror `unload_models` so the default call asks for both and
